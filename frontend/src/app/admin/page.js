@@ -2,10 +2,11 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
+import { API_URL, API_HEADERS } from '@/config';
 
 export default function AdminDashboard() {
   const router = useRouter();
-  
+
   // States for Security Alerts
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -18,23 +19,23 @@ export default function AdminDashboard() {
 
   const fetchAdminData = () => {
     // 1. Fetch Unauthorized Alerts
-    fetch('https://smart-parking-backend-i15i.onrender.com/api/alerts/unauthorized')
+    fetch(`${API_URL}/api/alerts/unauthorized`, { headers: API_HEADERS })
       .then((res) => res.json())
       .then((data) => {
         if (data.status === "success") {
-          setAlerts(data.violations);
+          setAlerts(data.violations || []);
           setLastUpdated(new Date().toLocaleTimeString());
         }
       })
       .catch((err) => console.error("Error fetching alerts:", err));
 
     // 2. Fetch All Bookings for History
-    fetch('https://smart-parking-backend-i15i.onrender.com/api/admin/bookings')
+    fetch(`${API_URL}/api/admin/bookings`, { headers: API_HEADERS })
       .then((res) => res.json())
       .then((data) => {
         if (data.status === "success") {
-          setAllBookings(data.data);
-          setFilteredBookings(data.data);
+          setAllBookings(data.data || []);
+          setFilteredBookings(data.data || []);
         }
         setLoading(false);
       })
@@ -52,10 +53,16 @@ export default function AdminDashboard() {
       router.push('/login');
       return;
     }
-    const user = JSON.parse(savedUser);
-    if (user.role !== 'admin') {
-      alert("Access Denied! You do not have Admin privileges.");
-      router.push('/');
+
+    try {
+      const user = JSON.parse(savedUser);
+      if (user.role?.toLowerCase() !== 'admin') {
+        alert("Access Denied! You do not have Admin privileges.");
+        router.push('/');
+        return;
+      }
+    } catch (err) {
+      router.push('/login');
       return;
     }
 
@@ -84,9 +91,12 @@ export default function AdminDashboard() {
   // Global History Clear Logic
   const clearGlobalHistory = async () => {
     if (!confirm("🚨 WARNING: Are you sure you want to WIPE all user booking history? (Active & Parked slots won't be deleted)")) return;
-    
+
     try {
-      const res = await fetch(`https://smart-parking-backend-i15i.onrender.com/api/admin/bookings/clear`, { method: 'DELETE' });
+      const res = await fetch(`${API_URL}/api/admin/bookings/clear`, {
+        method: 'DELETE',
+        headers: API_HEADERS
+      });
       const data = await res.json();
       if (data.status === 'success') {
         fetchAdminData();
@@ -108,14 +118,14 @@ export default function AdminDashboard() {
 
   return (
     <div className="relative min-h-screen bg-[#141311] text-[#E8E5E1] font-sans overflow-hidden p-8 pt-24">
-      
+
       {/* Background Styling */}
       <div className="absolute inset-0 z-0 opacity-10 bg-cover bg-center bg-no-repeat" style={{ backgroundImage: "url('https://images.unsplash.com/photo-1506521781263-d8422e82f27a?q=80&w=2000&auto=format&fit=crop')" }}></div>
       <div className="absolute inset-0 z-0 bg-gradient-to-b from-[#141311]/80 via-[#141311] to-[#2a0808]/20"></div>
 
       <div className="relative z-10 max-w-6xl mx-auto">
-        
-        {/* Admin Header (UPDATED WITH SCANNER BUTTON) */}
+
+        {/* Admin Header */}
         <header className="mb-12 flex flex-col md:flex-row justify-between items-end border-b border-[#2A2724] pb-6 gap-4">
           <div>
             <p className="text-[#9E6B6B] font-semibold tracking-[0.3em] text-xs mb-2 uppercase flex items-center gap-2">
@@ -125,15 +135,15 @@ export default function AdminDashboard() {
               Admin <span className="font-serif italic text-[#C19A6B]">Dashboard</span>
             </h1>
           </div>
-          
+
           <div className="flex flex-col md:items-end gap-4">
             <div className="text-left md:text-right">
               <p className="text-[#8B8682] text-[10px] tracking-widest uppercase">Last System Sync</p>
               <p className="text-[#E8E5E1] text-sm font-mono">{lastUpdated || '--:--:--'}</p>
             </div>
-            
-            {/* 🔥 NEW QR SCANNER NAVIGATION BUTTON 🔥 */}
-            <button 
+
+            {/* QR Scanner Navigation Button */}
+            <button
               onClick={() => router.push('/admin/scanner')}
               className="bg-[#C19A6B] text-[#141311] px-6 py-2.5 hover:bg-[#E8E5E1] transition-colors uppercase tracking-[0.1em] text-xs font-bold flex items-center gap-2 shadow-[0_0_15px_rgba(193,154,107,0.3)]"
             >
@@ -143,10 +153,10 @@ export default function AdminDashboard() {
           </div>
         </header>
 
-        {/* SECTION 1: LIVE SECURITY ALERTS (Top Priority) */}
+        {/* SECTION 1: LIVE SECURITY ALERTS */}
         <div className="mb-16">
           <h2 className="text-xl font-light tracking-widest uppercase mb-6 flex items-center gap-3">
-            Unauthorized Parking Alerts 
+            Unauthorized Parking Alerts
             <span className="bg-[#9E6B6B]/20 text-[#9E6B6B] px-3 py-1 text-xs font-bold rounded-sm border border-[#9E6B6B]/30">
               {alerts.length} Violations
             </span>
@@ -187,11 +197,11 @@ export default function AdminDashboard() {
                 {filteredBookings.length} Records
               </span>
             </h2>
-            
+
             {/* Filter & Clear Controls */}
             <div className="flex items-center gap-4">
-              <input 
-                type="date" 
+              <input
+                type="date"
                 value={filterDate}
                 onChange={(e) => setFilterDate(e.target.value)}
                 className="bg-[#2A2724] text-[#E8E5E1] border border-[#C19A6B]/30 px-3 py-1.5 text-sm outline-none focus:border-[#C19A6B] transition-colors"
@@ -199,7 +209,7 @@ export default function AdminDashboard() {
               {filterDate && (
                 <button onClick={() => setFilterDate('')} className="text-xs text-[#9E6B6B] hover:text-red-400 uppercase tracking-widest">Clear Filter</button>
               )}
-              <button 
+              <button
                 onClick={clearGlobalHistory}
                 className="bg-transparent border border-red-500/50 text-red-400 px-4 py-1.5 hover:bg-red-500/10 transition-colors uppercase tracking-[0.1em] text-xs font-semibold"
               >
@@ -224,7 +234,7 @@ export default function AdminDashboard() {
                   if (booking.booking_status === 'Expired') statusColor = "text-red-400";
 
                   return (
-                    <motion.div 
+                    <motion.div
                       key={booking.booking_id}
                       variants={itemVariants}
                       exit={{ opacity: 0, scale: 0.9 }}
@@ -235,7 +245,7 @@ export default function AdminDashboard() {
                         <div className="flex items-center gap-3 mb-1">
                           <h3 className="text-xl font-serif text-[#E8E5E1]">{booking.slot_name}</h3>
                           <span className={`text-[10px] font-bold tracking-widest uppercase ${statusColor}`}>
-                            • {booking.booking_status}
+                            - {booking.booking_status}
                           </span>
                         </div>
                         <p className="text-[#8B8682] text-xs"><span className="text-[#E8E5E1]">User:</span> {booking.user_name} ({booking.vehicle_number})</p>

@@ -10,7 +10,7 @@ import random
 from apscheduler.schedulers.background import BackgroundScheduler
 import atexit
 from flask_socketio import SocketIO
-from datetime import datetime, timedelta 
+from datetime import datetime, timedelta
 
 # Load environment variables from .env file
 load_dotenv()
@@ -19,7 +19,7 @@ app = Flask(__name__)
 CORS(app)
 socketio = SocketIO(app, cors_allowed_origins="*")
 
-# 🔥 Scheduler-a top-la start pandrom
+# Scheduler-a top-la start pandrom
 scheduler = BackgroundScheduler()
 scheduler.start()
 atexit.register(lambda: scheduler.shutdown())
@@ -38,7 +38,8 @@ def get_db_connection():
     except Exception as e:
         print(f"Database connection error: {e}")
         return None
-    
+
+
 # --- Background Task: Auto Cancel 30-min Expired Bookings ---
 def auto_clear_expired_bookings():
     conn = get_db_connection()
@@ -53,28 +54,29 @@ def auto_clear_expired_bookings():
             AND TIMESTAMPDIFF(MINUTE, booking_time, NOW()) >= (30 + COALESCE(extended_time_mins, 0))
         """)
         expired_bookings = cursor.fetchall()
-        
+
         for booking in expired_bookings:
             cursor.execute("UPDATE Bookings SET booking_status = 'Expired' WHERE booking_id = %s", (booking['booking_id'],))
             cursor.execute("UPDATE Parking_Slots SET db_status = 'Available' WHERE slot_id = %s", (booking['slot_id'],))
-        
+
         conn.commit()
         if expired_bookings:
             print(f"🔥 Auto-cleared {len(expired_bookings)} expired bookings!")
             socketio.emit('live_update', {'message': 'Expired bookings cleared!'})
-            
+
     except Exception as e:
         conn.rollback()
         print("Error in auto_clear_expired_bookings:", e)
     finally:
         cursor.close()
         conn.close()
-        
-# Email Anuppum Function
+
+
+# --- Email 1: Unauthorized Parking Security Alert ---
 def send_alert_email(slot_name):
     sender_email = os.getenv('EMAIL_USER')
     sender_password = os.getenv('EMAIL_PASS')
-    receiver_email = sender_email 
+    receiver_email = sender_email
 
     if not sender_email or not sender_password:
         print("Email details missing in .env")
@@ -95,13 +97,41 @@ def send_alert_email(slot_name):
     except Exception as e:
         print(f"Error sending email: {e}")
 
+
+# --- Email 2: OTP Login Email (FIX ADDED) ---
+def send_otp_email(receiver_email, otp):
+    sender_email = os.getenv('EMAIL_USER')
+    sender_password = os.getenv('EMAIL_PASS')
+
+    if not sender_email or not sender_password:
+        print("Email details missing in .env")
+        return False
+
+    msg = EmailMessage()
+    msg.set_content(f"Your VIP Smart Parking login OTP is: {otp}\n\nThis OTP is valid for 5 minutes.")
+    msg['Subject'] = "VIP Parking - Login OTP"
+    msg['From'] = sender_email
+    msg['To'] = receiver_email
+
+    try:
+        server = smtplib.SMTP_SSL('smtp.gmail.com', 465)
+        server.login(sender_email, sender_password)
+        server.send_message(msg)
+        server.quit()
+        print(f"OTP email sent successfully to {receiver_email}!")
+        return True
+    except Exception as e:
+        print(f"Error sending OTP email: {e}")
+        return False
+
+
 # --- API 1: Get All Parking Slots ---
 @app.route('/api/slots', methods=['GET'])
 def get_slots():
     conn = get_db_connection()
     if not conn:
         return jsonify({"error": "Database connection failed"}), 500
-    cursor = conn.cursor(dictionary=True) 
+    cursor = conn.cursor(dictionary=True)
     try:
         cursor.execute("SELECT slot_id, slot_name, db_status, sensor_status FROM Parking_Slots")
         slots = cursor.fetchall()
@@ -111,6 +141,7 @@ def get_slots():
     finally:
         cursor.close()
         conn.close()
+
 
 # --- API 2: Book a Slot ---
 @app.route('/api/book', methods=['POST'])
@@ -133,7 +164,7 @@ def book_slot():
         slot = cursor.fetchone()
 
         if not slot:
-            conn.rollback() 
+            conn.rollback()
             return jsonify({"error": "Sorry, Slot is already booked or not available"}), 400
 
         cursor.execute("UPDATE Parking_Slots SET db_status = 'Booked' WHERE slot_id = %s", (slot_id,))
@@ -142,13 +173,14 @@ def book_slot():
 
         socketio.emit('live_update', {'message': 'New slot booked!'})
 
-        return jsonify({"status": "success", "message": f"Slot successfully booked!"}), 200
+        return jsonify({"status": "success", "message": "Slot successfully booked!"}), 200
     except Exception as e:
-        conn.rollback() 
+        conn.rollback()
         return jsonify({"error": str(e)}), 500
     finally:
         cursor.close()
         conn.close()
+
 
 # --- API 3: Extend Parking Time ---
 @app.route('/api/extend-time', methods=['POST'])
@@ -166,11 +198,14 @@ def extend_time():
     cursor = conn.cursor()
 
     try:
-        cursor.execute("UPDATE Bookings SET extended_time_mins = extended_time_mins + %s WHERE booking_id = %s AND booking_status = 'Active'", (extra_mins, booking_id))
+        cursor.execute(
+            "UPDATE Bookings SET extended_time_mins = COALESCE(extended_time_mins, 0) + %s WHERE booking_id = %s AND booking_status = 'Active'",
+            (extra_mins, booking_id)
+        )
         if cursor.rowcount == 0:
             return jsonify({"error": "Active booking not found"}), 404
         conn.commit()
-        
+
         socketio.emit('live_update', {'message': 'Parking time extended!'})
         return jsonify({"status": "success", "message": f"Successfully added {extra_mins} mins"}), 200
     except Exception as e:
@@ -178,7 +213,8 @@ def extend_time():
         return jsonify({"error": str(e)}), 500
     finally:
         cursor.close()
-        conn.close()        
+        conn.close()
+
 
 # --- API 4: Update Hardware Sensor Status (WITH AUTO-CHECKOUT) ---
 @app.route('/api/hardware/sensor', methods=['POST'])
@@ -207,36 +243,37 @@ def update_sensor():
         slot_name = slot_data['slot_name']
 
         cursor.execute("UPDATE Parking_Slots SET sensor_status = %s WHERE slot_id = %s", (sensor_status, slot_id))
-        
-# --- THE MAGIC LOGIC: Auto-Checkout vs Unauthorized Alert vs Parked Status ---
-        
+
+        # --- THE MAGIC LOGIC: Auto-Checkout vs Unauthorized Alert vs Parked Status ---
+
         # Case A: Unauthorized Parking
         if sensor_status == 1 and db_status == 'Available':
             send_alert_email(slot_name)
-            
-        # Case B: Car Arrives (Booked ➡️ Parked)
+
+        # Case B: Car Arrives (Booked -> Parked)
         elif old_sensor_status == 0 and sensor_status == 1 and db_status == 'Booked':
             cursor.execute("UPDATE Parking_Slots SET db_status = 'Parked' WHERE slot_id = %s", (slot_id,))
             cursor.execute("UPDATE Bookings SET booking_status = 'Parked' WHERE slot_id = %s AND booking_status = 'Active'", (slot_id,))
             print(f"🚗 Car Parked at {slot_name}! Status updated to 'Parked'.")
 
-        # Case C: Smart Auto-Checkout with 30-MINUTE GRACE PERIOD
+        # Case C: Smart Auto-Checkout with 10-SECOND GRACE PERIOD (Demo/Testing Mode)
         elif old_sensor_status == 1 and sensor_status == 0 and (db_status == 'Booked' or db_status == 'Parked'):
-            print(f"⚠️ Car left {slot_name}. Starting 30-minute grace period timer...")
-            
+            print(f"⚠️ Car left {slot_name}. Starting 10-second grace period timer...")
+
             def delayed_checkout(chk_slot_id, chk_slot_name):
                 conn_del = get_db_connection()
-                if not conn_del: return
+                if not conn_del:
+                    return
                 cur_del = conn_del.cursor(dictionary=True)
                 try:
                     cur_del.execute("SELECT sensor_status, db_status FROM Parking_Slots WHERE slot_id = %s", (chk_slot_id,))
                     current = cur_del.fetchone()
-                    
+
                     if current and current['sensor_status'] == 0 and current['db_status'] in ['Booked', 'Parked']:
                         cur_del.execute("UPDATE Bookings SET booking_status = 'Completed' WHERE slot_id = %s AND booking_status IN ('Active', 'Parked')", (chk_slot_id,))
                         cur_del.execute("UPDATE Parking_Slots SET db_status = 'Available' WHERE slot_id = %s", (chk_slot_id,))
                         conn_del.commit()
-                        print(f"✅ 30-Min Auto-Checkout Complete for {chk_slot_name}! Slot is now Available.")
+                        print(f"✅ Auto-Checkout Complete for {chk_slot_name}! Slot is now Available.")
                         socketio.emit('live_update', {'message': 'Delayed Auto-Checkout completed!'})
                     else:
                         print(f"❌ Checkout aborted for {chk_slot_name}. Car came back!")
@@ -246,13 +283,13 @@ def update_sensor():
                     cur_del.close()
                     conn_del.close()
 
-            # 🔥 Timer-a 30 minutes-ku set panniyachu
-            run_time = datetime.now() + timedelta(minutes=30) 
+            # Demo-kaga 10 seconds set pannirukkom (production-ku minutes=30 nu maathikkalam)
+            run_time = datetime.now() + timedelta(seconds=10)
             scheduler.add_job(func=delayed_checkout, trigger='date', run_date=run_time, args=[slot_id, slot_name])
 
         conn.commit()
         socketio.emit('live_update', {'message': 'Sensor state changed!'})
-        
+
         return jsonify({"status": "success", "message": "Sensor logic executed successfully"}), 200
     except Exception as e:
         conn.rollback()
@@ -261,7 +298,8 @@ def update_sensor():
         cursor.close()
         conn.close()
 
-# --- API 5: Trick B (Unauthorized Parking Alert) ---
+
+# --- API 5: Unauthorized Parking Alert ---
 @app.route('/api/alerts/unauthorized', methods=['GET'])
 def get_unauthorized_alerts():
     conn = get_db_connection()
@@ -276,7 +314,8 @@ def get_unauthorized_alerts():
         return jsonify({"error": str(e)}), 500
     finally:
         cursor.close()
-        conn.close()        
+        conn.close()
+
 
 # --- API 6: User Registration (Sign Up) ---
 @app.route('/api/register', methods=['POST'])
@@ -287,7 +326,7 @@ def register_user():
     phone = data.get('phone_number')
     vehicle = data.get('vehicle_number')
     password = data.get('password')
-    profile_pic = data.get('profile_pic', 'https://cdn-icons-png.flaticon.com/512/3135/3135715.png') # 🔥 Puthusu
+    profile_pic = data.get('profile_pic', 'https://cdn-icons-png.flaticon.com/512/3135/3135715.png')
 
     if not all([name, email, phone, vehicle, password]):
         return jsonify({"error": "All fields are required!"}), 400
@@ -306,8 +345,8 @@ def register_user():
         cursor.execute("""
             INSERT INTO Users (name, email, phone_number, vehicle_number, password_hash, profile_pic) 
             VALUES (%s, %s, %s, %s, %s, %s)
-        """, (name, email, phone, vehicle, hashed_password, profile_pic)) # 🔥 profile_pic added
-        
+        """, (name, email, phone, vehicle, hashed_password, profile_pic))
+
         conn.commit()
         return jsonify({"status": "success", "message": "User registered successfully!"}), 201
     except Exception as e:
@@ -316,6 +355,7 @@ def register_user():
     finally:
         cursor.close()
         conn.close()
+
 
 # --- API 7: User Login ---
 @app.route('/api/login', methods=['POST'])
@@ -345,7 +385,7 @@ def login_user():
                     "name": user['name'],
                     "email": user['email'],
                     "role": user.get('role', 'user'),
-                    "profile_pic": user.get('profile_pic', 'https://cdn-icons-png.flaticon.com/512/3135/3135715.png') # 🔥 Puthusu
+                    "profile_pic": user.get('profile_pic', 'https://cdn-icons-png.flaticon.com/512/3135/3135715.png')
                 }
             }), 200
         else:
@@ -355,6 +395,7 @@ def login_user():
     finally:
         cursor.close()
         conn.close()
+
 
 # --- API 8: Request OTP ---
 @app.route('/api/send-otp', methods=['POST'])
@@ -396,6 +437,7 @@ def send_otp():
         cursor.close()
         conn.close()
 
+
 # --- API 9: Verify OTP & Login ---
 @app.route('/api/verify-otp', methods=['POST'])
 def verify_otp():
@@ -429,7 +471,7 @@ def verify_otp():
                     "name": user['name'],
                     "email": user['email'],
                     "role": user.get('role', 'user'),
-                    "profile_pic": user.get('profile_pic', 'https://cdn-icons-png.flaticon.com/512/3135/3135715.png') # 🔥 Puthusu
+                    "profile_pic": user.get('profile_pic', 'https://cdn-icons-png.flaticon.com/512/3135/3135715.png')
                 }
             }), 200
         else:
@@ -440,7 +482,8 @@ def verify_otp():
         cursor.close()
         conn.close()
 
-# --- API 10: Get User's Bookings (UPDATED FOR DATE & QR) ---
+
+# --- API 10: Get User's Bookings ---
 @app.route('/api/my-bookings/<int:user_id>', methods=['GET'])
 def get_my_bookings(user_id):
     conn = get_db_connection()
@@ -465,9 +508,10 @@ def get_my_bookings(user_id):
         return jsonify({"error": str(e)}), 500
     finally:
         cursor.close()
-        conn.close()  
+        conn.close()
 
-# --- API 11: Dispute & Re-route (Fully Corrected) ---
+
+# --- API 11: Dispute & Re-route ---
 @app.route('/api/bookings/dispute', methods=['POST'])
 def handle_dispute():
     data = request.json
@@ -484,34 +528,34 @@ def handle_dispute():
     try:
         cursor.execute("SELECT slot_id FROM Bookings WHERE booking_id = %s", (booking_id,))
         result = cursor.fetchone()
-        
+
         if not result:
             return jsonify({"status": "error", "message": "Booking not found!"}), 404
-            
+
         old_slot_id = result['slot_id']
         cursor.execute("UPDATE Parking_Slots SET db_status = 'Disputed' WHERE slot_id = %s", (old_slot_id,))
-        
+
         cursor.execute("SELECT slot_id, slot_name FROM Parking_Slots WHERE db_status = 'Available' AND sensor_status = 0 LIMIT 1")
         new_slot = cursor.fetchone()
-        
+
         if new_slot:
             new_slot_id = new_slot['slot_id']
             new_slot_name = new_slot['slot_name']
-            
+
             cursor.execute("UPDATE Bookings SET slot_id = %s WHERE booking_id = %s", (new_slot_id, booking_id))
             cursor.execute("UPDATE Parking_Slots SET db_status = 'Booked' WHERE slot_id = %s", (new_slot_id,))
-            
+
             conn.commit()
             socketio.emit('live_update', {'message': 'Slot disputed and rerouted!'})
             return jsonify({
-                "status": "success", 
+                "status": "success",
                 "message": f"Slot is disputed. You have been re-routed to {new_slot_name}."
             }), 200
         else:
-            conn.commit() 
+            conn.commit()
             socketio.emit('live_update', {'message': 'Slot disputed, full parking!'})
             return jsonify({
-                "status": "error", 
+                "status": "error",
                 "message": "Sorry, parking is completely full! Security has been alerted."
             }), 404
 
@@ -521,6 +565,7 @@ def handle_dispute():
     finally:
         cursor.close()
         conn.close()
+
 
 # --- API 12: Clear Booking History ---
 @app.route('/api/my-bookings/clear/<int:user_id>', methods=['DELETE'])
@@ -532,7 +577,7 @@ def clear_booking_history(user_id):
     try:
         cursor.execute("DELETE FROM Bookings WHERE user_id = %s AND booking_status IN ('Completed', 'Expired', 'Cancelled')", (user_id,))
         conn.commit()
-        
+
         socketio.emit('live_update', {'message': 'Booking history cleared!'})
         return jsonify({"status": "success", "message": "History cleared successfully!"}), 200
     except Exception as e:
@@ -540,7 +585,8 @@ def clear_booking_history(user_id):
         return jsonify({"error": str(e)}), 500
     finally:
         cursor.close()
-        conn.close()        
+        conn.close()
+
 
 # --- API 13: Get ALL Bookings (Admin Only) ---
 @app.route('/api/admin/bookings', methods=['GET'])
@@ -566,7 +612,8 @@ def get_all_admin_bookings():
         return jsonify({"error": str(e)}), 500
     finally:
         cursor.close()
-        conn.close() 
+        conn.close()
+
 
 # --- API 14: Clear ALL Booking History (Admin Only) ---
 @app.route('/api/admin/bookings/clear', methods=['DELETE'])
@@ -578,7 +625,7 @@ def clear_all_admin_history():
     try:
         cursor.execute("DELETE FROM Bookings WHERE booking_status IN ('Completed', 'Expired', 'Cancelled')")
         conn.commit()
-        
+
         socketio.emit('live_update', {'message': 'Global history cleared by admin!'})
         return jsonify({"status": "success", "message": "All history cleared successfully!"}), 200
     except Exception as e:
@@ -587,7 +634,8 @@ def clear_all_admin_history():
     finally:
         cursor.close()
         conn.close()
-        
+
+
 # --- API 15: Verify QR Code (Admin Only) ---
 @app.route('/api/verify-qr', methods=['POST'])
 def verify_qr():
@@ -617,13 +665,13 @@ def verify_qr():
 
         if booking['booking_status'] in ['Completed', 'Expired', 'Cancelled']:
             return jsonify({
-                "status": "error", 
+                "status": "error",
                 "message": f"❌ INVALID! Ticket is already {booking['booking_status']}.",
                 "data": booking
             }), 400
 
         return jsonify({
-            "status": "success", 
+            "status": "success",
             "message": "✅ VALID VIP TICKET",
             "data": booking
         }), 200
@@ -634,13 +682,14 @@ def verify_qr():
         cursor.close()
         conn.close()
 
-#-----API 16 - CANCEL BOOKING 🔥 (Fix Panniyachu)
+
+# --- API 16: Cancel Booking ---
 @app.route('/api/cancel-booking', methods=['POST'])
 def cancel_booking():
     data = request.json
     slot_id = data.get('slot_id')
     user_id = data.get('user_id')
-    
+
     if not slot_id or not user_id:
         return jsonify({"error": "slot_id and user_id are required"}), 400
 
@@ -648,24 +697,22 @@ def cancel_booking():
     if not conn:
         return jsonify({"error": "Database connection failed"}), 500
     cursor = conn.cursor()
-    
+
     try:
-        # Slot-a Available aaku
         cursor.execute("UPDATE Parking_Slots SET db_status = 'Available' WHERE slot_id = %s", (slot_id,))
-        # Booking-a Cancel aaku
         cursor.execute("UPDATE Bookings SET booking_status = 'Cancelled' WHERE slot_id = %s AND user_id = %s AND booking_status = 'Active'", (slot_id, user_id))
         conn.commit()
-        
-        # UI-ku live update anuppu
+
         socketio.emit('live_update', {'message': 'Booking Cancelled!'})
         return jsonify({"status": "success", "message": "Booking cancelled successfully"}), 200
-        
+
     except Exception as e:
         conn.rollback()
         return jsonify({"error": str(e)}), 500
     finally:
         cursor.close()
         conn.close()
+
 
 # --- API 17: Update Profile Picture ---
 @app.route('/api/update-profile-pic', methods=['POST'])
@@ -691,16 +738,11 @@ def update_profile_pic():
         return jsonify({"error": str(e)}), 500
     finally:
         cursor.close()
-        conn.close()        
-                    
-# --- Start the Server with Background Scheduler ---
+        conn.close()
 
+
+# --- Start the Server with Background Scheduler ---
 if __name__ == '__main__':
-    # Add the 1-minute expiration cleaner job
     scheduler.add_job(func=auto_clear_expired_bookings, trigger="interval", minutes=1)
-    
-    # 🔥 FIX: Get Render's dynamic port, default to 5000 for local testing
     port = int(os.environ.get('PORT', 5000))
-    
-    # Start Flask Server
     socketio.run(app, host='0.0.0.0', port=port, debug=False, allow_unsafe_werkzeug=True)

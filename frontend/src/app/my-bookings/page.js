@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import QRCode from 'react-qr-code';
 import { motion, AnimatePresence } from 'framer-motion';
+import { API_URL, API_HEADERS } from '@/config';
 
 export default function MyBookings() {
   const router = useRouter();
@@ -14,12 +15,12 @@ export default function MyBookings() {
 
   // 1. Fetch Bookings
   const fetchBookings = (userId) => {
-    fetch(`https://smart-parking-backend-i15i.onrender.com/api/my-bookings/${userId}`)
+    fetch(`${API_URL}/api/my-bookings/${userId}`, { headers: API_HEADERS })
       .then((res) => res.json())
       .then((data) => {
         if (data.status === "success") {
-          setBookings(data.data);
-          setFilteredBookings(data.data);
+          setBookings(data.data || []);
+          setFilteredBookings(data.data || []);
         }
         setLoading(false);
       })
@@ -35,7 +36,15 @@ export default function MyBookings() {
       router.push('/login');
       return;
     }
-    const parsedUser = JSON.parse(savedUser);
+
+    let parsedUser;
+    try {
+      parsedUser = JSON.parse(savedUser);
+    } catch (err) {
+      router.push('/login');
+      return;
+    }
+
     setUser(parsedUser);
     fetchBookings(parsedUser.user_id);
 
@@ -59,11 +68,13 @@ export default function MyBookings() {
 
   // 3. Clear History Logic
   const clearHistory = async () => {
+    if (!user) return;
     if (!confirm("Are you sure you want to clear old booking history? (Active & Parked slots won't be deleted)")) return;
-    
+
     try {
-      const res = await fetch(`https://smart-parking-backend-i15i.onrender.com/api/my-bookings/clear/${user.user_id}`, {
-        method: 'DELETE'
+      const res = await fetch(`${API_URL}/api/my-bookings/clear/${user.user_id}`, {
+        method: 'DELETE',
+        headers: API_HEADERS
       });
       const data = await res.json();
       if (data.status === 'success') {
@@ -76,19 +87,20 @@ export default function MyBookings() {
 
   // 4. Cancel Booking Logic
   const handleCancel = async (slot_id) => {
+    if (!user) return;
     if (!confirm("Are you sure you want to cancel this booking?")) return;
 
     try {
-      const res = await fetch('https://smart-parking-backend-i15i.onrender.com/api/cancel-booking', {
+      const res = await fetch(`${API_URL}/api/cancel-booking`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: API_HEADERS,
         body: JSON.stringify({ slot_id, user_id: user.user_id })
       });
       const data = await res.json();
-      
+
       if (res.ok && data.status === 'success') {
         alert("Booking Cancelled!");
-        fetchBookings(user.user_id); // Refresh the list instantly
+        fetchBookings(user.user_id);
       } else {
         alert("Failed to cancel booking.");
       }
@@ -116,11 +128,11 @@ export default function MyBookings() {
   return (
     <div className="min-h-screen bg-[#141311] text-[#E8E5E1] font-sans p-8 pt-24">
       <div className="max-w-6xl mx-auto">
-        
+
         {/* Header Section */}
-        <motion.header 
-          initial={{ opacity: 0, y: -20 }} 
-          animate={{ opacity: 1, y: 0 }} 
+        <motion.header
+          initial={{ opacity: 0, y: -20 }}
+          animate={{ opacity: 1, y: 0 }}
           className="flex flex-col md:flex-row justify-between items-center mb-12 border-b border-[#2A2724] pb-6"
         >
           <div>
@@ -129,11 +141,11 @@ export default function MyBookings() {
             </h1>
             <p className="text-[#8B8682] text-sm mt-2">Manage your VIP parking history</p>
           </div>
-          
+
           {/* Controls: Date Filter & Clear History */}
           <div className="flex items-center gap-4 mt-6 md:mt-0">
-            <input 
-              type="date" 
+            <input
+              type="date"
               value={filterDate}
               onChange={(e) => setFilterDate(e.target.value)}
               className="bg-[#2A2724] text-[#E8E5E1] border border-[#C19A6B]/30 px-4 py-2 outline-none focus:border-[#C19A6B] transition-colors"
@@ -141,7 +153,7 @@ export default function MyBookings() {
             {filterDate && (
               <button onClick={() => setFilterDate('')} className="text-xs text-[#9E6B6B] hover:text-red-400 uppercase tracking-widest">Clear Filter</button>
             )}
-            <button 
+            <button
               onClick={clearHistory}
               className="bg-transparent border border-red-500/50 text-red-400 px-4 py-2 hover:bg-red-500/10 transition-colors uppercase tracking-[0.1em] text-xs font-semibold"
             >
@@ -156,15 +168,14 @@ export default function MyBookings() {
             No bookings found for the selected criteria.
           </motion.div>
         ) : (
-          <motion.div 
-            variants={containerVariants} 
-            initial="hidden" 
-            animate="show" 
+          <motion.div
+            variants={containerVariants}
+            initial="hidden"
+            animate="show"
             className="grid grid-cols-1 lg:grid-cols-2 gap-6"
           >
             <AnimatePresence>
               {filteredBookings.map((booking) => {
-                
                 // Status Color Logic
                 let statusColor = "text-[#8B8682]";
                 let borderColor = "border-[#2A2724]";
@@ -183,7 +194,7 @@ export default function MyBookings() {
                 });
 
                 return (
-                  <motion.div 
+                  <motion.div
                     key={booking.booking_id}
                     variants={itemVariants}
                     exit={{ opacity: 0, scale: 0.9 }}
@@ -198,7 +209,7 @@ export default function MyBookings() {
                           {booking.booking_status}
                         </span>
                       </div>
-                      
+
                       <div className="space-y-1 mt-4">
                         <p className="text-[#8B8682] text-sm"><span className="text-[#E8E5E1]">Date:</span> {booking.booking_date} | {booking.booking_time_formatted}</p>
                         <p className="text-[#8B8682] text-sm"><span className="text-[#E8E5E1]">Vehicle:</span> {booking.vehicle_number}</p>
@@ -209,7 +220,7 @@ export default function MyBookings() {
 
                       {/* Cancel Booking Button - Only shows if status is Active */}
                       {booking.booking_status === 'Active' && (
-                        <button 
+                        <button
                           onClick={() => handleCancel(booking.slot_id)}
                           className="mt-5 w-full bg-red-500/10 border border-red-500/30 hover:bg-red-500/30 text-red-400 text-xs py-2 uppercase tracking-widest transition-colors font-semibold"
                         >

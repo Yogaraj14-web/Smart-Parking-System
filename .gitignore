@@ -1,4 +1,3 @@
-
 # Playwright
 node_modules/
 /test-results/
@@ -6,3 +5,14 @@ node_modules/
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+# Backend (Python & Secrets)
+venv/
+__pycache__/
+*.pyc
+*.exe
+.env
+.env.local
+
+# Frontend (Next.js)
+.next/

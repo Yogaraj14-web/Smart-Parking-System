@@ -10,6 +10,6 @@ data = {
 }
 
 print(f"📡 Sending IoT Signal for Slot {SLOT_ID}...")
-response = requests.post('https://smart-parking-backend-i15i.onrender.com/api/hardware/sensor', json=data)
+response = requests.post('http://localhost:5000/api/hardware/sensor', json=data)
 
 print("Server Response:", response.json())
